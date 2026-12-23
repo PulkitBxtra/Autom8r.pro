@@ -84,4 +84,17 @@ class CredentialCipherTest {
         Exception notBase64 = assertThrows(IllegalStateException.class, () -> new CredentialCipher("not base64 !!", JSON));
         assertTrue(notBase64.getMessage().contains("base64"));
     }
+
+    @Test
+    void derivedKeysDependOnTheKeyAndThePurpose() {
+        String key = randomKey();
+        CredentialCipher a = new CredentialCipher(key, JSON);
+        CredentialCipher b = new CredentialCipher(key, JSON);
+        assertArrayEquals(a.deriveKey("razorpay-webhook-secret"), b.deriveKey("razorpay-webhook-secret"));
+        assertEquals(32, a.deriveKey("x").length);
+        assertFalse(java.util.Arrays.equals(a.deriveKey("one"), a.deriveKey("two")));
+        assertFalse(java.util.Arrays.equals(a.deriveKey("one"), cipher.deriveKey("one")));
+        assertFalse(java.util.Arrays.equals(Base64.getDecoder().decode(key), a.deriveKey("")), "not the key itself");
+        assertThrows(ConnectionsNotConfiguredException.class, () -> new CredentialCipher("", JSON).deriveKey("x"));
+    }
 }

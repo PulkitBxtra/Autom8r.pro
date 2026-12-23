@@ -6,7 +6,10 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
+import java.nio.charset.StandardCharsets;
 import java.util.*;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import static com.bxtralabs.pod.connector.connections.ProviderHttp.string;
 
@@ -20,11 +23,16 @@ public class ConnectorRegistry {
     // Base URLs for each provider's API. trelloOauth: Trello's API for OAuth 2.0 access tokens,
     // which it serves from trello.com rather than api.trello.com.
     public record Endpoints(String github, String slack, String notion, String stripe, String discord, String trello,
-                            String trelloOauth, String googleUserinfo) {
+                            String trelloOauth, String googleUserinfo, String razorpay) {
 
         public Endpoints(String github, String slack, String notion, String stripe, String discord, String trello,
                          String trelloOauth) {
             this(github, slack, notion, stripe, discord, trello, trelloOauth, "https://openidconnect.googleapis.com/v1/userinfo");
+        }
+
+        public Endpoints(String github, String slack, String notion, String stripe, String discord, String trello,
+                         String trelloOauth, String googleUserinfo) {
+            this(github, slack, notion, stripe, discord, trello, trelloOauth, googleUserinfo, "https://api.razorpay.com/v1");
         }
     }
 
@@ -39,6 +47,9 @@ public class ConnectorRegistry {
     public static final String SLACK_SIGNING_SECRET = "signingSecret";
     public static final String TRELLO_API_SECRET = "apiSecret";
 
+    // A Razorpay Key ID says which mode its key works in: rzp_test_... or rzp_live_...
+    private static final Pattern RAZORPAY_KEY_ID = Pattern.compile("rzp_(test|live)_[A-Za-z0-9]+");
+
     private final Map<String, Connector> connectors = new LinkedHashMap<>();
 
     @Autowired
@@ -50,8 +61,9 @@ public class ConnectorRegistry {
                              @Value("${connectors.discord.api-base:https://discord.com/api/v10}") String discord,
                              @Value("${connectors.trello.api-base:https://api.trello.com/1}") String trello,
                              @Value("${connectors.trello.oauth-api-base:https://trello.com/1}") String trelloOauth,
-                             @Value("${connectors.google.userinfo-url:https://openidconnect.googleapis.com/v1/userinfo}") String googleUserinfo) {
-        this(defaults(http, new Endpoints(github, slack, notion, stripe, discord, trello, trelloOauth, googleUserinfo)));
+                             @Value("${connectors.google.userinfo-url:https://openidconnect.googleapis.com/v1/userinfo}") String googleUserinfo,
+                             @Value("${connectors.razorpay.api-base:https://api.razorpay.com/v1}") String razorpay) {
+        this(defaults(http, new Endpoints(github, slack, notion, stripe, discord, trello, trelloOauth, googleUserinfo, razorpay)));
     }
 
     // For tests: a registry with specific connectors.
@@ -124,6 +136,31 @@ public class ConnectorRegistry {
                             Map<String, Object> balance = http.get("Stripe", api.stripe() + "/balance",
                                     Map.of("Authorization", "Bearer " + creds.get("apiKey")));
                             return "Stripe (" + (Boolean.TRUE.equals(balance.get("livemode")) ? "live" : "test") + " mode)";
+                        }),
+                null));
+
+        // Razorpay API keys (Basic auth, Key ID:Key secret). Razorpay has no "who am I" for a key,
+        // so the check lists at most one payment (any key may), and the connection is named by the
+        // key's mode and the end of its Key ID, to tell a test and a live key of one account apart.
+        // Webhooks are added by hand in the dashboard, one per workflow, so nothing else is asked here.
+        list.add(new Connector("app_razorpay", "Razorpay", "Payments, payment links and refunds",
+                new TokenAuth(List.of(
+                        new CredentialField("keyId", "Key ID", false, true, "rzp_test_… / rzp_live_…",
+                                "Razorpay Dashboard → Account & Settings → API Keys."),
+                        secret("keySecret", "Key secret", "",
+                                "Shown only once, when the key is generated. Lost it? Regenerate the key.")),
+                        "https://razorpay.com/docs/payments/dashboard/account-settings/api-keys/",
+                        creds -> {
+                            String keyId = creds.get("keyId");
+                            Matcher m = RAZORPAY_KEY_ID.matcher(keyId == null ? "" : keyId);
+                            if (!m.matches()) {
+                                throw new ConnectionVerificationException(
+                                        "That isn't a Razorpay Key ID: it starts with rzp_test_ or rzp_live_.");
+                            }
+                            String basic = Base64.getEncoder().encodeToString(
+                                    (keyId + ":" + creds.get("keySecret")).getBytes(StandardCharsets.UTF_8));
+                            http.get("Razorpay", api.razorpay() + "/payments?count=1", Map.of("Authorization", "Basic " + basic));
+                            return "Razorpay (" + m.group(1) + " mode) · …" + keyId.substring(keyId.length() - 4);
                         }),
                 null));
 

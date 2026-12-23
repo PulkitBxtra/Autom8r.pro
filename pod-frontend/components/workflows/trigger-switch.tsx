@@ -7,7 +7,7 @@ import { useAuth } from "@/lib/auth-context";
 import { ApiError } from "@/lib/api/client";
 import { getTriggerStatus, setWorkflowActive } from "@/lib/api/workflows";
 import { useOptionFor } from "@/components/workflows/canvas/options-field";
-import type { GraphNode, TriggerStatus, Workflow } from "@/lib/types";
+import type { GraphNode, TriggerStatus, WebhookSetup, Workflow } from "@/lib/types";
 
 // On/off for a workflow whose trigger is an app event (a new GitHub issue...). While on, the
 // trigger is registered with the app and each event starts a run. Webhook-triggered workflows
@@ -93,6 +93,7 @@ export function TriggerSwitch({
         </p>
       )}
       {active && status?.eventsUrl && <EventsUrl url={status.eventsUrl} />}
+      {active && status?.webhook && <RazorpayWebhook webhook={status.webhook} received={!!status.lastEventAt} />}
       {error && <p className="mt-2 text-xs text-red-400">{error}</p>}
     </div>
   );
@@ -101,32 +102,93 @@ export function TriggerSwitch({
 // A connection to the user's own Slack app: Slack sends that app's events wherever its Event
 // Subscriptions point, so they need to point here.
 function EventsUrl({ url }: { url: string }) {
+  return (
+    <div className="mt-2 text-xs text-text-muted">
+      <p>In your Slack app → Event Subscriptions, set the Request URL to:</p>
+      <CopyField value={url} label="Request URL" />
+    </div>
+  );
+}
+
+// Razorpay webhooks are added by hand: what to paste into the dashboard. The URL and secret stay
+// the same for this workflow, so it's done once. Folded away once events arrive.
+function RazorpayWebhook({ webhook, received }: { webhook: WebhookSetup; received: boolean }) {
+  // Open until events arrive, unless the user opened or hid it.
+  const [chosen, setOpen] = useState<boolean | null>(null);
+  const open = chosen ?? !received;
+
+  if (!open) {
+    return (
+      <button
+        type="button"
+        onClick={() => setOpen(true)}
+        className="mt-2 text-xs text-text-muted underline-offset-2 hover:text-text hover:underline"
+      >
+        Show the Razorpay webhook
+      </button>
+    );
+  }
+  return (
+    <div className="mt-2 space-y-1.5 text-xs text-text-muted">
+      <p>
+        {received ? "This workflow's webhook" : "Add a webhook so Razorpay sends this workflow its events"}: Razorpay
+        Dashboard → Account &amp; Settings → Webhooks → Add New Webhook
+        {webhook.mode && (
+          <>
+            , in <span className="font-semibold text-text">{webhook.mode} mode</span> (the same as this account&apos;s key)
+          </>
+        )}
+        .
+      </p>
+      <div>
+        <p>Webhook URL</p>
+        <CopyField value={webhook.url} label="Webhook URL" />
+      </div>
+      <div>
+        <p>Secret</p>
+        <CopyField value={webhook.secret} label="Secret" />
+      </div>
+      <div>
+        <p>Active events: tick only</p>
+        <CopyField value={webhook.event} label="Event name" />
+      </div>
+      {received && (
+        <button
+          type="button"
+          onClick={() => setOpen(false)}
+          className="underline-offset-2 hover:text-text hover:underline"
+        >
+          Hide
+        </button>
+      )}
+    </div>
+  );
+}
+
+function CopyField({ value, label }: { value: string; label: string }) {
   const [copied, setCopied] = useState(false);
 
   async function copy() {
     try {
-      await navigator.clipboard.writeText(url);
+      await navigator.clipboard.writeText(value);
       setCopied(true);
       setTimeout(() => setCopied(false), 1500);
     } catch {
-      // Clipboard blocked: the address is selectable, so it can be copied by hand.
+      // Clipboard blocked: the value is selectable, so it can be copied by hand.
     }
   }
 
   return (
-    <div className="mt-2 text-xs text-text-muted">
-      <p>In your Slack app → Event Subscriptions, set the Request URL to:</p>
-      <div className="mt-1 flex items-center gap-1.5">
-        <code className="min-w-0 flex-1 truncate rounded bg-white/5 px-1.5 py-1 font-mono select-all">{url}</code>
-        <button
-          type="button"
-          onClick={copy}
-          aria-label="Copy the Request URL"
-          className="flex size-6 shrink-0 items-center justify-center rounded text-text-muted transition-colors hover:bg-white/10 hover:text-text"
-        >
-          {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
-        </button>
-      </div>
+    <div className="mt-1 flex items-center gap-1.5">
+      <code className="min-w-0 flex-1 truncate rounded bg-white/5 px-1.5 py-1 font-mono select-all">{value}</code>
+      <button
+        type="button"
+        onClick={copy}
+        aria-label={`Copy the ${label}`}
+        className="flex size-6 shrink-0 items-center justify-center rounded text-text-muted transition-colors hover:bg-white/10 hover:text-text"
+      >
+        {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
+      </button>
     </div>
   );
 }

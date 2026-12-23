@@ -91,6 +91,21 @@ public class CredentialCipher {
         }
     }
 
+    // A key for something other than encrypting credentials (e.g. Razorpay webhook secrets), made
+    // from the encryption key so there's nothing else to configure: HMAC-SHA256(key, purpose). Each
+    // purpose gets its own, unrelated key, and none of them reveals the encryption key. Changes if
+    // the encryption key does.
+    public byte[] deriveKey(String purpose) {
+        requireKey();
+        try {
+            javax.crypto.Mac mac = javax.crypto.Mac.getInstance("HmacSHA256");
+            mac.init(new SecretKeySpec(key.getEncoded(), "HmacSHA256"));
+            return mac.doFinal(("autom8r:" + purpose).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        } catch (java.security.GeneralSecurityException e) {
+            throw new IllegalStateException("HmacSHA256 unavailable", e);
+        }
+    }
+
     private void requireKey() {
         if (key == null) {
             throw new ConnectionsNotConfiguredException();

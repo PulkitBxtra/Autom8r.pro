@@ -678,6 +678,243 @@
       ]
     },
     {
+      "id": "app_razorpay",
+      "name": "Razorpay",
+      "description": "Payments, payment links and refunds",
+      "connection": "required",
+      "triggers": [
+        {
+          "id": "trg_razorpay_payment_captured",
+          "name": "Payment Captured",
+          "description": "A payment is captured. Turning the workflow on shows a webhook URL and secret to add in Razorpay → Account & Settings → Webhooks, ticking payment.captured.",
+          "fields": [],
+          "outputs": [
+            { "key": "id", "label": "Payment ID", "type": "text" },
+            { "key": "amount", "label": "Amount (paise)", "type": "number" },
+            { "key": "currency", "label": "Currency", "type": "text" },
+            { "key": "status", "label": "Status", "type": "text" },
+            { "key": "method", "label": "Method", "type": "text" },
+            { "key": "email", "label": "Email", "type": "text" },
+            { "key": "contact", "label": "Phone", "type": "text" },
+            { "key": "orderId", "label": "Order ID", "type": "text" },
+            { "key": "description", "label": "Description", "type": "text" },
+            { "key": "notes", "label": "Notes", "type": "object" },
+            { "key": "createdAt", "label": "Created at", "type": "datetime" }
+          ]
+        },
+        {
+          "id": "trg_razorpay_payment_link_paid",
+          "name": "Payment Link Paid",
+          "description": "A payment link is paid in full. Turning the workflow on shows a webhook URL and secret to add in Razorpay → Account & Settings → Webhooks, ticking payment_link.paid.",
+          "fields": [],
+          "outputs": [
+            { "key": "linkId", "label": "Payment link ID", "type": "text" },
+            { "key": "referenceId", "label": "Reference ID", "type": "text" },
+            { "key": "shortUrl", "label": "Link URL", "type": "text" },
+            { "key": "description", "label": "Description", "type": "text" },
+            { "key": "amount", "label": "Amount paid (paise)", "type": "number" },
+            { "key": "currency", "label": "Currency", "type": "text" },
+            { "key": "paymentId", "label": "Payment ID", "type": "text" },
+            { "key": "customerName", "label": "Customer name", "type": "text" },
+            { "key": "customerEmail", "label": "Customer email", "type": "text" },
+            { "key": "customerContact", "label": "Customer phone", "type": "text" },
+            { "key": "notes", "label": "Notes", "type": "object" },
+            { "key": "paidAt", "label": "Paid at", "type": "datetime" }
+          ]
+        }
+      ],
+      "actions": [
+        {
+          "id": "act_razorpay_create_payment_link",
+          "name": "Create Payment Link",
+          "description": "Creates a payment link to share with a customer, or for Razorpay to send them by email or SMS.",
+          "handler": "razorpay.create_payment_link",
+          "fields": [
+            { "key": "amount", "label": "Amount", "type": "number", "required": true,
+              "help": "In paise: 50000 = ₹500. At least 100 for INR." },
+            { "key": "currency", "label": "Currency", "type": "text", "defaultValue": "INR",
+              "help": "Three letters, e.g. INR." },
+            { "key": "description", "label": "Description", "type": "text",
+              "help": "Shown on the payment page." },
+            { "key": "customerName", "label": "Customer name", "type": "text" },
+            { "key": "customerEmail", "label": "Customer email", "type": "text" },
+            { "key": "customerContact", "label": "Customer phone", "type": "text", "placeholder": "+919876543210" },
+            { "key": "notify", "label": "Send the link to the customer", "type": "select", "defaultValue": "none",
+              "options": [
+                { "value": "none", "label": "Don't send it" },
+                { "value": "email", "label": "By email" },
+                { "value": "sms", "label": "By SMS" },
+                { "value": "both", "label": "By email and SMS" }
+              ] },
+            { "key": "expiresInDays", "label": "Expires in (days)", "type": "number",
+              "help": "Leave empty for Razorpay's default (six months, the longest a link can last)." },
+            { "key": "referenceId", "label": "Reference ID", "type": "text",
+              "help": "Your own reference, e.g. an invoice number: up to 40 characters, unique to each link. Leave empty to let Autom8r pick one." },
+            { "key": "notes", "label": "Notes", "type": "keyvalue",
+              "help": "Up to 14, stored with the link in Razorpay." }
+          ],
+          "outputs": [
+            { "key": "id", "label": "Payment link ID", "type": "text" },
+            { "key": "shortUrl", "label": "Link URL", "type": "text" },
+            { "key": "status", "label": "Status", "type": "text" },
+            { "key": "amount", "label": "Amount (paise)", "type": "number" },
+            { "key": "currency", "label": "Currency", "type": "text" },
+            { "key": "referenceId", "label": "Reference ID", "type": "text" },
+            { "key": "description", "label": "Description", "type": "text" },
+            { "key": "expireBy", "label": "Expires at", "type": "datetime" }
+          ]
+        },
+        {
+          "id": "act_razorpay_refund_payment",
+          "name": "Refund Payment",
+          "description": "Refunds a captured payment in full or in part, from the account's Razorpay balance.",
+          "handler": "razorpay.refund_payment",
+          "fields": [
+            { "key": "paymentId", "label": "Payment ID", "type": "text", "required": true, "placeholder": "pay_…",
+              "help": "Usually from the trigger or an earlier step." },
+            { "key": "amount", "label": "Amount", "type": "number",
+              "help": "In paise: 50000 = ₹500. Leave empty to refund everything that's left." },
+            { "key": "speed", "label": "Speed", "type": "select", "defaultValue": "normal",
+              "options": [
+                { "value": "normal", "label": "Normal (5-7 working days)" },
+                { "value": "optimum", "label": "Instant where possible (Razorpay may charge a fee)" }
+              ] },
+            { "key": "notes", "label": "Notes", "type": "keyvalue",
+              "help": "Up to 15, stored with the refund in Razorpay." }
+          ],
+          "outputs": [
+            { "key": "id", "label": "Refund ID", "type": "text" },
+            { "key": "status", "label": "Status (pending, processed, failed)", "type": "text" },
+            { "key": "amount", "label": "Amount refunded (paise)", "type": "number" },
+            { "key": "currency", "label": "Currency", "type": "text" },
+            { "key": "paymentId", "label": "Payment ID", "type": "text" },
+            { "key": "speed", "label": "Speed (instant or normal)", "type": "text" },
+            { "key": "receipt", "label": "Receipt", "type": "text" },
+            { "key": "createdAt", "label": "Created at", "type": "datetime" }
+          ]
+        },
+        {
+          "id": "act_razorpay_fetch_payment",
+          "name": "Get Payment",
+          "description": "Looks up a payment: its amount, status, method, refunds and the customer's details.",
+          "handler": "razorpay.fetch_payment",
+          "fields": [
+            {"key": "paymentId", "label": "Payment ID", "type": "text", "required": true, "placeholder": "pay_…", "help": "Usually from the trigger or an earlier step."}
+          ],
+          "outputs": [
+            {"key": "id", "label": "Payment ID", "type": "text"},
+            {"key": "amount", "label": "Amount (paise)", "type": "number"},
+            {"key": "currency", "label": "Currency", "type": "text"},
+            {"key": "status", "label": "Status (created, authorized, captured, refunded, failed)", "type": "text"},
+            {"key": "method", "label": "Method", "type": "text"},
+            {"key": "captured", "label": "Captured", "type": "boolean"},
+            {"key": "amountRefunded", "label": "Amount refunded (paise)", "type": "number"},
+            {"key": "refundStatus", "label": "Refund status", "type": "text"},
+            {"key": "email", "label": "Email", "type": "text"},
+            {"key": "contact", "label": "Phone", "type": "text"},
+            {"key": "orderId", "label": "Order ID", "type": "text"},
+            {"key": "description", "label": "Description", "type": "text"},
+            {"key": "notes", "label": "Notes", "type": "object"},
+            {"key": "fee", "label": "Razorpay fee (paise)", "type": "number"},
+            {"key": "tax", "label": "Tax on the fee (paise)", "type": "number"},
+            {"key": "errorDescription", "label": "Why it failed", "type": "text"},
+            {"key": "createdAt", "label": "Created at", "type": "datetime"}
+          ]
+        },
+        {
+          "id": "act_razorpay_capture_payment",
+          "name": "Capture Payment",
+          "description": "Captures an authorized payment, for accounts that don't capture payments automatically. A payment that's already captured is left as it is.",
+          "handler": "razorpay.capture_payment",
+          "fields": [
+            {"key": "paymentId", "label": "Payment ID", "type": "text", "required": true, "placeholder": "pay_…", "help": "Usually from the trigger or an earlier step."},
+            {"key": "amount", "label": "Amount", "type": "number", "help": "In paise. Leave empty to capture the whole payment."},
+            {"key": "currency", "label": "Currency", "type": "text", "help": "Leave empty for the payment's own."}
+          ],
+          "outputs": [
+            {"key": "id", "label": "Payment ID", "type": "text"},
+            {"key": "amount", "label": "Amount (paise)", "type": "number"},
+            {"key": "currency", "label": "Currency", "type": "text"},
+            {"key": "status", "label": "Status (created, authorized, captured, refunded, failed)", "type": "text"},
+            {"key": "method", "label": "Method", "type": "text"},
+            {"key": "captured", "label": "Captured", "type": "boolean"},
+            {"key": "amountRefunded", "label": "Amount refunded (paise)", "type": "number"},
+            {"key": "refundStatus", "label": "Refund status", "type": "text"},
+            {"key": "email", "label": "Email", "type": "text"},
+            {"key": "contact", "label": "Phone", "type": "text"},
+            {"key": "orderId", "label": "Order ID", "type": "text"},
+            {"key": "description", "label": "Description", "type": "text"},
+            {"key": "notes", "label": "Notes", "type": "object"},
+            {"key": "fee", "label": "Razorpay fee (paise)", "type": "number"},
+            {"key": "tax", "label": "Tax on the fee (paise)", "type": "number"},
+            {"key": "errorDescription", "label": "Why it failed", "type": "text"},
+            {"key": "createdAt", "label": "Created at", "type": "datetime"}
+          ]
+        },
+        {
+          "id": "act_razorpay_cancel_payment_link",
+          "name": "Cancel Payment Link",
+          "description": "Cancels a payment link so it can't be paid. Paid links can't be cancelled.",
+          "handler": "razorpay.cancel_payment_link",
+          "fields": [
+            {"key": "linkId", "label": "Payment link ID", "type": "text", "required": true, "placeholder": "plink_…", "help": "Usually from a Create Payment Link step or the Payment Link Paid trigger."}
+          ],
+          "outputs": [
+            {"key": "id", "label": "Payment link ID", "type": "text"},
+            {"key": "shortUrl", "label": "Link URL", "type": "text"},
+            {"key": "status", "label": "Status", "type": "text"},
+            {"key": "amount", "label": "Amount (paise)", "type": "number"},
+            {"key": "currency", "label": "Currency", "type": "text"},
+            {"key": "referenceId", "label": "Reference ID", "type": "text"},
+            {"key": "description", "label": "Description", "type": "text"},
+            {"key": "expireBy", "label": "Expires at", "type": "datetime"}
+          ]
+        },
+        {
+          "id": "act_razorpay_create_customer",
+          "name": "Create Customer",
+          "description": "Adds a customer, or returns the one Razorpay already has with the same email and phone.",
+          "handler": "razorpay.create_customer",
+          "fields": [
+            {"key": "name", "label": "Name", "type": "text", "required": true},
+            {"key": "email", "label": "Email", "type": "text"},
+            {"key": "contact", "label": "Phone", "type": "text", "placeholder": "+919876543210"},
+            {"key": "gstin", "label": "GSTIN", "type": "text"},
+            {"key": "notes", "label": "Notes", "type": "keyvalue", "help": "Up to 15, stored with the customer in Razorpay."}
+          ],
+          "outputs": [
+            {"key": "id", "label": "Customer ID", "type": "text"},
+            {"key": "name", "label": "Name", "type": "text"},
+            {"key": "email", "label": "Email", "type": "text"},
+            {"key": "contact", "label": "Phone", "type": "text"},
+            {"key": "gstin", "label": "GSTIN", "type": "text"},
+            {"key": "createdAt", "label": "Created at", "type": "datetime"}
+          ]
+        },
+        {
+          "id": "act_razorpay_create_order",
+          "name": "Create Order",
+          "description": "Creates an order for your own checkout to take payment against.",
+          "handler": "razorpay.create_order",
+          "fields": [
+            {"key": "amount", "label": "Amount", "type": "number", "required": true, "help": "In paise: 50000 = ₹500. At least 100 for INR."},
+            {"key": "currency", "label": "Currency", "type": "text", "defaultValue": "INR", "help": "Three letters, e.g. INR."},
+            {"key": "receipt", "label": "Receipt", "type": "text", "help": "Your own reference, up to 40 characters. Leave empty to let Autom8r pick one."},
+            {"key": "notes", "label": "Notes", "type": "keyvalue", "help": "Up to 14, stored with the order in Razorpay."}
+          ],
+          "outputs": [
+            {"key": "id", "label": "Order ID", "type": "text"},
+            {"key": "amount", "label": "Amount (paise)", "type": "number"},
+            {"key": "amountDue", "label": "Amount due (paise)", "type": "number"},
+            {"key": "currency", "label": "Currency", "type": "text"},
+            {"key": "receipt", "label": "Receipt", "type": "text"},
+            {"key": "status", "label": "Status (created, attempted, paid)", "type": "text"},
+            {"key": "createdAt", "label": "Created at", "type": "datetime"}
+          ]
+        }
+      ]
+    },
+    {
       "id": "app_discord",
       "name": "Discord",
       "description": "Community chat",

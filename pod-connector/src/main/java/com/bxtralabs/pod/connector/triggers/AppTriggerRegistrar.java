@@ -20,6 +20,13 @@ public interface AppTriggerRegistrar {
     Registration register(TriggerSubscription subscription, Map<String, String> credentials, String hookUrl, String secret)
             throws TriggerSetupException;
 
+    // What the hook URL ends with: /hooks/<app>/<hookKey>. The subscription's id, which is new each
+    // time the trigger changes; apps whose webhook the user adds by hand (Razorpay) keep one per
+    // workflow instead, so it keeps working.
+    default String hookKey(TriggerSubscription subscription) {
+        return subscription.getId();
+    }
+
     // Best effort: the workflow is being turned off or changed.
     void unregister(TriggerSubscription subscription, Map<String, String> credentials);
 }

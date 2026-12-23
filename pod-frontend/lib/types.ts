@@ -155,6 +155,17 @@ export type TriggerStatus = {
   triggerId: string;
   // Where the user must point their own app's events (Slack with a bot token), else null.
   eventsUrl: string | null;
+  // A webhook the user must add by hand in the app (Razorpay), else null.
+  webhook: WebhookSetup | null;
+};
+
+export type WebhookSetup = {
+  url: string;
+  secret: string;
+  // The event to tick, e.g. "payment.captured".
+  event: string;
+  // Which of the app's modes it goes in ("test" / "live"), when the app keeps them apart.
+  mode: string | null;
 };
 
 // A run is PENDING until pod-processor picks it up, RUNNING while its steps

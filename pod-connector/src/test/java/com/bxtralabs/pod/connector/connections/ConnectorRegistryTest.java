@@ -93,6 +93,15 @@ class ConnectorRegistryTest {
             boolean ok = "Bearer access-1".equals(ex.getRequestHeaders().getFirst("Authorization"));
             respond(ex, ok ? 200 : 401, ok ? "{\"fullName\":\"Pulkit B\",\"username\":\"pb\"}" : "invalid token");
         });
+        server.createContext("/razorpay/payments", ex -> {
+            record("razorpay", ex);
+            String expected = "Basic " + Base64.getEncoder().encodeToString("rzp_test_AbCd1234:good".getBytes(StandardCharsets.UTF_8));
+            String expectedLive = "Basic " + Base64.getEncoder().encodeToString("rzp_live_WxYz9876:good".getBytes(StandardCharsets.UTF_8));
+            String auth = ex.getRequestHeaders().getFirst("Authorization");
+            boolean ok = expected.equals(auth) || expectedLive.equals(auth);
+            respond(ex, ok ? 200 : 401, ok ? "{\"entity\":\"collection\",\"count\":0,\"items\":[]}"
+                    : "{\"error\":{\"code\":\"BAD_REQUEST_ERROR\",\"description\":\"Authentication failed\"}}");
+        });
         server.createContext("/broken/user", ex -> respond(ex, 500, "{}"));
         server.createContext("/html/user", ex -> {
             ex.sendResponseHeaders(200, 5);
@@ -104,7 +113,7 @@ class ConnectorRegistryTest {
         ProviderHttp http = new ProviderHttp(JsonMapper.builder().build());
         registry = new ConnectorRegistry(ConnectorRegistry.defaults(http, new ConnectorRegistry.Endpoints(
                 base + "/github", base + "/slack", base + "/notion", base + "/stripe", base + "/discord", base + "/trello", base + "/trello-oauth",
-                base + "/google/userinfo")));
+                base + "/google/userinfo", base + "/razorpay")));
     }
 
     @AfterEach
@@ -124,7 +133,7 @@ class ConnectorRegistryTest {
 
     @Test
     void listsEveryAppMatchingTheCatalogIds() {
-        assertEquals(List.of("app_github", "app_slack", "app_notion", "app_stripe", "app_discord", "app_trello",
+        assertEquals(List.of("app_github", "app_slack", "app_notion", "app_stripe", "app_razorpay", "app_discord", "app_trello",
                         "app_gmail", "app_sheets", "app_http"),
                 registry.all().stream().map(Connector::appId).toList());
         assertTrue(registry.find("app_nope").isEmpty());
@@ -189,6 +198,26 @@ class ConnectorRegistryTest {
         assertEquals("Stripe (live mode)", verify("app_stripe", Map.of("apiKey", "sk_live_good")));
         assertEquals("Stripe (test mode)", verify("app_stripe", Map.of("apiKey", "sk_test_good")));
         assertTrue(rejection("app_stripe", Map.of("apiKey", "sk_bad")).contains("Stripe rejected"));
+    }
+
+    @Test
+    void razorpaySendsBasicAuthAndNamesTheModeAndKey() {
+        assertEquals("Razorpay (test mode) · …1234",
+                verify("app_razorpay", Map.of("keyId", "rzp_test_AbCd1234", "keySecret", "good")));
+        assertEquals("count=1", seen.get("razorpay").get("query"));
+        assertEquals("Razorpay (live mode) · …9876",
+                verify("app_razorpay", Map.of("keyId", "rzp_live_WxYz9876", "keySecret", "good")));
+        assertTrue(rejection("app_razorpay", Map.of("keyId", "rzp_test_AbCd1234", "keySecret", "bad"))
+                .contains("Razorpay rejected"));
+    }
+
+    @Test
+    void razorpayRefusesWhatIsntAKeyIdWithoutCallingRazorpay() {
+        for (String notAKeyId : List.of("AbCd1234", "rzp_prod_AbCd1234", "rzp_test_", "rzp_test_Ab Cd")) {
+            assertTrue(rejection("app_razorpay", Map.of("keyId", notAKeyId, "keySecret", "good"))
+                    .contains("isn't a Razorpay Key ID"), notAKeyId);
+        }
+        assertNull(seen.get("razorpay"));
     }
 
     @Test

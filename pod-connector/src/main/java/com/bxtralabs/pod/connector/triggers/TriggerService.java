@@ -28,8 +28,17 @@ import java.util.*;
 public class TriggerService {
 
     // eventsUrl: where the user must point their own app's events (Slack with a bot token), else null.
-    public record Status(String status, String error, Long lastEventAt, String appId, String triggerId, String eventsUrl) {
+    // webhook: the webhook the user must add by hand in the app (Razorpay), else null.
+    public record Status(String status, String error, Long lastEventAt, String appId, String triggerId, String eventsUrl,
+                         WebhookSetup webhook) {
     }
+
+    // mode: which of the app's modes the webhook belongs in (Razorpay keeps test and live apart).
+    public record WebhookSetup(String url, String secret, String event, String mode) {
+    }
+
+    // Razorpay retries a failed delivery for about a day; anything much older is a replay.
+    static final long RAZORPAY_MAX_EVENT_AGE_MS = 3L * 24 * 3600_000;
 
     private final TriggerSubscriptionRepository subscriptions;
     private final TriggerDeliveryRepository deliveries;
@@ -42,6 +51,7 @@ public class TriggerService {
     private final StripeTriggers stripe;
     private final TrelloTriggers trello;
     private final NotionTriggers notion;
+    private final RazorpayTriggers razorpay;
     private final String notionWebhookSecret;
     private final RunStarter runs;
     private final JsonMapper jsonMapper;
@@ -52,7 +62,8 @@ public class TriggerService {
     public TriggerService(TriggerSubscriptionRepository subscriptions, TriggerDeliveryRepository deliveries,
                           ConnectionRepository connections, TokenService tokens, CredentialCipher cipher,
                           List<AppTriggerRegistrar> registrars, GitHubTriggers github, SlackTriggers slack,
-                          StripeTriggers stripe, TrelloTriggers trello, NotionTriggers notion, RunStarter runs,
+                          StripeTriggers stripe, TrelloTriggers trello, NotionTriggers notion,
+                          RazorpayTriggers razorpay, RunStarter runs,
                           JsonMapper jsonMapper, @Value("${triggers.public-url:}") String publicUrl,
                           @Value("${connectors.slack.signing-secret:}") String slackSigningSecret,
                           @Value("${connectors.notion.webhook-secret:}") String notionWebhookSecret) {
@@ -67,6 +78,7 @@ public class TriggerService {
         this.stripe = stripe;
         this.trello = trello;
         this.notion = notion;
+        this.razorpay = razorpay;
         this.notionWebhookSecret = notionWebhookSecret == null ? "" : notionWebhookSecret.trim();
         this.runs = runs;
         this.jsonMapper = jsonMapper;
@@ -114,7 +126,7 @@ public class TriggerService {
                     .filter(found -> found.getUserId().equals(userId) && found.getAppId().equals(appId))
                     .orElseThrow(() -> new TriggerSetupException("The trigger's account no longer exists; choose another"));
             Map<String, String> creds = tokens.getValidCredentials(c.getId());
-            String hookUrl = publicUrl + "/hooks/" + appId.replaceFirst("^app_", "") + "/" + s.getId();
+            String hookUrl = publicUrl + "/hooks/" + appId.replaceFirst("^app_", "") + "/" + registrar.hookKey(s);
             AppTriggerRegistrar.Registration registration = registrar.register(s, creds, hookUrl, secret);
             s.setExternalId(registration.externalId());
             if (registration.secret() != null) {
@@ -139,7 +151,7 @@ public class TriggerService {
     public Status statusFor(String workflowId, String userId) {
         return subscriptions.findByWorkflowId(workflowId)
                 .filter(s -> s.getUserId().equals(userId))
-                .map(TriggerService::status)
+                .map(this::status)
                 .orElse(null);
     }
 
@@ -174,10 +186,16 @@ public class TriggerService {
         });
     }
 
-    private static Status status(TriggerSubscription s) {
-        Object eventsUrl = s.getMeta() == null ? null : s.getMeta().get("eventsUrl");
+    private Status status(TriggerSubscription s) {
+        Map<String, Object> meta = s.getMeta() == null ? Map.of() : s.getMeta();
+        Object eventsUrl = meta.get("eventsUrl");
+        WebhookSetup webhook = null;
+        if (TriggerSubscription.STATUS_ACTIVE.equals(s.getStatus()) && meta.get("webhookUrl") != null && s.getSecret() != null) {
+            webhook = new WebhookSetup(String.valueOf(meta.get("webhookUrl")), cipher.decrypt(s.getSecret()).get("secret"),
+                    String.valueOf(meta.get("event")), meta.get("mode") == null ? null : String.valueOf(meta.get("mode")));
+        }
         return new Status(s.getStatus(), s.getLastError(), s.getLastEventAt(), s.getAppId(), s.getTriggerId(),
-                eventsUrl == null ? null : String.valueOf(eventsUrl));
+                eventsUrl == null ? null : String.valueOf(eventsUrl), webhook);
     }
 
     // ---- deliveries ----
@@ -245,6 +263,70 @@ public class TriggerService {
         s.setLastEventAt(System.currentTimeMillis());
         subscriptions.save(s);
         return Outcome.STARTED;
+    }
+
+    // A Razorpay webhook event for a workflow (the webhook the user added by hand). A workflow
+    // that's off, deleted or no longer on Razorpay gets IGNORED, not an error: Razorpay would keep
+    // retrying a leftover webhook and could disable it. Otherwise rejects anything not signed with
+    // the workflow's secret. Razorpay's signature carries no time, so repeats are caught by event
+    // id, and events older than Razorpay's retry window (replays) are ignored.
+    public Outcome onRazorpayEvent(String workflowId, String signature, String eventId, byte[] body) {
+        Optional<TriggerSubscription> found = subscriptions.findByWorkflowId(workflowId)
+                .filter(f -> "app_razorpay".equals(f.getAppId()) && TriggerSubscription.STATUS_ACTIVE.equals(f.getStatus()));
+        if (found.isEmpty()) {
+            return Outcome.IGNORED;
+        }
+        TriggerSubscription s = found.get();
+        String secret = s.getSecret() == null ? null : cipher.decrypt(s.getSecret()).get("secret");
+        if (!validRazorpaySignature(secret, body, signature)) {
+            throw new InvalidDeliveryException();
+        }
+        Map<?, ?> event = jsonMapper.readValue(body, Map.class);
+        long now = System.currentTimeMillis();
+        if (event.get("created_at") instanceof Number created && now - created.longValue() * 1000 > RAZORPAY_MAX_EVENT_AGE_MS) {
+            return Outcome.IGNORED;
+        }
+        Optional<Map<String, Object>> triggerBody = razorpay.toTriggerBody(s.getTriggerId(), event);
+        if (triggerBody.isEmpty()) {
+            return Outcome.IGNORED;
+        }
+        String id = eventId != null && !eventId.isBlank() ? eventId : sha256(body);
+        String key = "razorpay:" + id + ":" + s.getId();
+        if (deliveries.recordNew(key, s.getId(), now) == 0) {
+            return Outcome.DUPLICATE;
+        }
+        try {
+            runs.start(s.getWorkflowId(), triggerBody.get());
+        } catch (RuntimeException e) {
+            // Let Razorpay retry it: forget we saw it.
+            deliveries.deleteById(key);
+            throw e;
+        }
+        s.setLastEventAt(now);
+        subscriptions.save(s);
+        return Outcome.STARTED;
+    }
+
+    // X-Razorpay-Signature: hex HMAC-SHA256(secret, raw body).
+    static boolean validRazorpaySignature(String secret, byte[] body, String header) {
+        if (secret == null || secret.isBlank() || header == null) return false;
+        try {
+            Mac mac = Mac.getInstance("HmacSHA256");
+            mac.init(new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+            String expected = HexFormat.of().formatHex(mac.doFinal(body));
+            return MessageDigest.isEqual(expected.getBytes(StandardCharsets.UTF_8),
+                    header.trim().toLowerCase(Locale.ROOT).getBytes(StandardCharsets.UTF_8));
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    private static String sha256(byte[] body) {
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(body));
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     // Stripe-Signature: "t=<unix seconds>,v1=<hex>[,v1=...]" where v1 = HMAC-SHA256(secret,

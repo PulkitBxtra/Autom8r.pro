@@ -83,6 +83,21 @@ public class TriggerController {
         }
     }
 
+    // Razorpay's webhook events for a workflow (a webhook the user added in the dashboard). Public:
+    // authenticated by the signature.
+    @PostMapping("/hooks/razorpay/{workflowId}")
+    public ResponseEntity<Map<String, String>> razorpay(@PathVariable String workflowId,
+                                                        @RequestHeader(value = "X-Razorpay-Signature", required = false) String signature,
+                                                        @RequestHeader(value = "X-Razorpay-Event-Id", required = false) String eventId,
+                                                        @RequestBody byte[] body) {
+        try {
+            TriggerService.Outcome outcome = triggers.onRazorpayEvent(workflowId, signature, eventId, body);
+            return ResponseEntity.ok(Map.of("result", outcome.name().toLowerCase()));
+        } catch (TriggerService.InvalidDeliveryException e) {
+            return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of("error", e.getMessage()));
+        }
+    }
+
     // Notion's webhook events for this server's Notion integration. Public: authenticated by the
     // signature (except the one-time verification request, which only gets logged).
     @PostMapping("/hooks/notion")

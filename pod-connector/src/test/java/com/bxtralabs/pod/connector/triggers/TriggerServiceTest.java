@@ -49,6 +49,8 @@ class TriggerServiceTest {
         service = service("https://hooks.example.com/");
 
         when(github.supports("app_github")).thenReturn(true);
+        when(github.hookKey(any())).thenCallRealMethod();
+        when(slack.hookKey(any())).thenCallRealMethod();
         when(subs.save(any())).thenAnswer(inv -> {
             TriggerSubscription s = inv.getArgument(0);
             if (s.getId() == null) s.setId("tsub_" + (db.size() + 1));
@@ -72,8 +74,9 @@ class TriggerServiceTest {
     }
 
     private TriggerService service(String publicUrl) {
-        return new TriggerService(subs, deliveries, connections, tokens, cipher, List.of(github, slack, stripe), github, slack,
-                stripe, trello, notion, runs, json,
+        RazorpayTriggers razorpay = new RazorpayTriggers(cipher);
+        return new TriggerService(subs, deliveries, connections, tokens, cipher, List.of(github, slack, stripe, razorpay), github, slack,
+                stripe, trello, notion, razorpay, runs, json,
                 publicUrl, SLACK_SERVER_SECRET, "notion-secret");
     }
 
@@ -290,6 +293,116 @@ class TriggerServiceTest {
         assertThrows(TriggerService.InvalidDeliveryException.class, () -> service.onNotionEvent(null, body));
         assertThrows(TriggerService.InvalidDeliveryException.class, () -> service.onNotionEvent(notionSign("guess", body), body));
         verifyNoInteractions(runs);
+    }
+
+    // ---- Razorpay ----
+
+    private TriggerService.Status razorpaySubscribe(String workflowId, String triggerId) {
+        Connection c = new Connection();
+        c.setId("con_rzp");
+        c.setUserId("usr_1");
+        c.setAppId("app_razorpay");
+        when(connections.findById("con_rzp")).thenReturn(Optional.of(c));
+        when(tokens.getValidCredentials("con_rzp")).thenReturn(Map.of("keyId", "rzp_test_AbCd1234", "keySecret", "s"));
+        return service.subscribe(workflowId, "usr_1", "app_razorpay", triggerId, "con_rzp", Map.of());
+    }
+
+    private static String razorpaySign(String secret, byte[] body) throws Exception {
+        Mac mac = Mac.getInstance("HmacSHA256");
+        mac.init(new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+        return java.util.HexFormat.of().formatHex(mac.doFinal(body));
+    }
+
+    private static byte[] captured(long createdAtSeconds) {
+        return ("{\"entity\":\"event\",\"event\":\"payment.captured\",\"payload\":{\"payment\":{\"entity\":"
+                + "{\"id\":\"pay_1\",\"amount\":50000,\"currency\":\"INR\",\"notes\":[],\"created_at\":" + createdAtSeconds + "}}},"
+                + "\"created_at\":" + createdAtSeconds + "}").getBytes(StandardCharsets.UTF_8);
+    }
+
+    @Test
+    void aRazorpayWorkflowKeepsOneWebhookUrlAndSecretWhateverChanges() {
+        TriggerService.Status first = razorpaySubscribe("wfl_r", RazorpayTriggers.PAYMENT_CAPTURED);
+        assertEquals("ACTIVE", first.status());
+        TriggerService.WebhookSetup hook = first.webhook();
+        assertEquals("https://hooks.example.com/hooks/razorpay/wfl_r", hook.url());
+        assertEquals("payment.captured", hook.event());
+        assertEquals("test", hook.mode());
+        assertEquals(48, hook.secret().length());
+
+        TriggerService.Status changed = razorpaySubscribe("wfl_r", RazorpayTriggers.PAYMENT_LINK_PAID);
+        assertEquals(hook.url(), changed.webhook().url(), "a new subscription, the same URL");
+        assertEquals(hook.secret(), changed.webhook().secret());
+        assertEquals("payment_link.paid", changed.webhook().event());
+
+        service.unsubscribe("wfl_r");
+        assertTrue(db.isEmpty());
+        assertEquals(hook.secret(), razorpaySubscribe("wfl_r", RazorpayTriggers.PAYMENT_LINK_PAID).webhook().secret(),
+                "turned off and on again");
+
+        assertNotEquals(hook.secret(), razorpaySubscribe("wfl_other", RazorpayTriggers.PAYMENT_CAPTURED).webhook().secret());
+        assertEquals(hook.secret(), service.statusFor("wfl_r", "usr_1").webhook().secret());
+        assertNull(service.statusFor("wfl_r", "usr_2"), "only its owner sees the secret");
+        assertNull(subscribe("octo/app").webhook(), "other apps have no webhook to add");
+    }
+
+    @Test
+    void aSignedRazorpayEventStartsARunOnce() throws Exception {
+        String secret = razorpaySubscribe("wfl_r", RazorpayTriggers.PAYMENT_CAPTURED).webhook().secret();
+        byte[] body = captured(System.currentTimeMillis() / 1000);
+
+        assertEquals(TriggerService.Outcome.STARTED, service.onRazorpayEvent("wfl_r", razorpaySign(secret, body), "evt_1", body));
+        verify(runs).start(eq("wfl_r"), argThat(m -> m.get("id").equals("pay_1") && m.get("amount").equals(50000)));
+        assertNotNull(service.statusFor("wfl_r", "usr_1").lastEventAt());
+        assertEquals(TriggerService.Outcome.DUPLICATE, service.onRazorpayEvent("wfl_r", razorpaySign(secret, body), "evt_1", body),
+                "Razorpay retrying the same event starts nothing");
+        assertEquals(TriggerService.Outcome.DUPLICATE,
+                service.onRazorpayEvent("wfl_r", razorpaySign(secret, body).toUpperCase(), "evt_1", body), "hex in any case");
+        verify(runs, times(1)).start(any(), any());
+
+        byte[] other = ("{\"event\":\"payment.failed\",\"payload\":{\"payment\":{\"entity\":{\"id\":\"pay_2\"}}},\"created_at\":"
+                + System.currentTimeMillis() / 1000 + "}").getBytes(StandardCharsets.UTF_8);
+        assertEquals(TriggerService.Outcome.IGNORED, service.onRazorpayEvent("wfl_r", razorpaySign(secret, other), "evt_2", other),
+                "an extra event ticked in the dashboard");
+    }
+
+    @Test
+    void razorpayEventsMustBeSignedWithTheWorkflowsSecretAndRecent() throws Exception {
+        String secret = razorpaySubscribe("wfl_r", RazorpayTriggers.PAYMENT_CAPTURED).webhook().secret();
+        byte[] body = captured(System.currentTimeMillis() / 1000);
+        String otherWorkflows = razorpaySubscribe("wfl_other", RazorpayTriggers.PAYMENT_CAPTURED).webhook().secret();
+
+        assertThrows(TriggerService.InvalidDeliveryException.class, () -> service.onRazorpayEvent("wfl_r", null, "evt_1", body));
+        assertThrows(TriggerService.InvalidDeliveryException.class, () -> service.onRazorpayEvent("wfl_r", "abc", "evt_1", body));
+        assertThrows(TriggerService.InvalidDeliveryException.class,
+                () -> service.onRazorpayEvent("wfl_r", razorpaySign(otherWorkflows, body), "evt_1", body));
+
+        byte[] old = captured(System.currentTimeMillis() / 1000 - 4 * 24 * 3600);
+        assertEquals(TriggerService.Outcome.IGNORED, service.onRazorpayEvent("wfl_r", razorpaySign(secret, old), "evt_old", old),
+                "older than Razorpay's retries: a replay");
+        verifyNoInteractions(runs);
+    }
+
+    @Test
+    void aLeftoverRazorpayWebhookIsAnsweredAndIgnored() throws Exception {
+        byte[] body = captured(System.currentTimeMillis() / 1000);
+        assertEquals(TriggerService.Outcome.IGNORED, service.onRazorpayEvent("wfl_gone", "anything", "evt_1", body));
+        subscribe("octo/app"); // wfl_1, a GitHub workflow
+        assertEquals(TriggerService.Outcome.IGNORED, service.onRazorpayEvent("wfl_1", "anything", "evt_1", body));
+        verifyNoInteractions(runs);
+    }
+
+    @Test
+    void aRazorpayEventThatCouldntStartARunIsForgottenSoItsRetryCan() throws Exception {
+        String secret = razorpaySubscribe("wfl_r", RazorpayTriggers.PAYMENT_CAPTURED).webhook().secret();
+        byte[] body = captured(System.currentTimeMillis() / 1000);
+        doThrow(new IllegalStateException("backend down")).when(runs).start(any(), any());
+        assertThrows(IllegalStateException.class, () -> service.onRazorpayEvent("wfl_r", razorpaySign(secret, body), "evt_1", body));
+        assertTrue(seenDeliveries.isEmpty());
+
+        // Without an event id header, the body itself names the event.
+        doReturn("run_1").when(runs).start(any(), any());
+        assertEquals(TriggerService.Outcome.STARTED, service.onRazorpayEvent("wfl_r", razorpaySign(secret, body), null, body));
+        assertEquals(TriggerService.Outcome.DUPLICATE, service.onRazorpayEvent("wfl_r", razorpaySign(secret, body), null, body));
     }
 
     // ---- Stripe ----
